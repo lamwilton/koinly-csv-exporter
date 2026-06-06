@@ -40,7 +40,7 @@
             headers: fetchHeaders(),
             redirect: 'follow'
         };
-        
+
         try {
             const response = await fetch('https://api.koinly.io/api/sessions', requestOptions);
             return response.json();
@@ -56,7 +56,7 @@
             headers: fetchHeaders(),
             redirect: 'follow'
         };
-        
+
         try {
             const response = await fetch(`https://api.koinly.io/api/transactions?per_page=${PAGE_COUNT}&order=date&page=${pageNumber}`, requestOptions);
             return response.json();
@@ -78,8 +78,23 @@
         return allPages.flatMap(it => it.transactions);
     }
 
-    const toCSVFile = (baseCurrency, transactions) => {  
-   
+    // Helper: safely read a numeric field, returning '' if absent.
+    // Confirmed schema returns these as plain numeric strings (e.g. "0.0",
+    // "112.1493924571"), but this tolerates a nested { amount } shape too.
+    const num = (v) => {
+        if (v === null || v === undefined) return '';
+        if (typeof v === 'object') return v.amount ?? '';
+        return v;
+    };
+
+    // CSV-safe: wrap in quotes if the value contains a comma, quote, or newline.
+    const csvCell = (v) => {
+        const s = String(v ?? '');
+        return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+
+    const toCSVFile = (baseCurrency, transactions) => {
+
         // Headings
         // Representing Koinly Spreadsheet (https://docs.google.com/spreadsheets/d/1dESkilY70aLlo18P3wqXR_PX1svNyAbkYiAk2tBPJng/edit#gid=0)
         const headings = [
@@ -95,10 +110,21 @@
            'Label',
            'Description',
            'TxHash',
-           // EXTRA_HEADERS: Add extra headers as necessary (ensure you also update "row" below)
+           // EXTRA_HEADERS: confirmed from live API schema (cost_basis_method = acb_canada)
+           'Gain',                 // t.gain — realized gain/loss in base currency
+           'Sent Cost Basis',      // t.from.cost_basis — basis of disposed asset
+           'Received Cost Basis',  // t.to.cost_basis — basis assigned to acquired asset
+           'Missing Cost Basis',   // t.missing_cost_basis — flag: basis could not be computed
+           'Disposal Missing Acq', // t.disposal_missing_acq_value_at — flag: disposal lacks acquisition value
+           'Cost Basis Method',    // t.cost_basis_method — e.g. acb_canada
+           'Fee Value',            // t.fee_value — fee in base currency
+           'Net Value Source',     // t.net_value_source — price source/timestamp (audit)
+           'Wallet',               // t.from.wallet.name || t.to.wallet.name
+           'Ignored',              // t.ignored — true means excluded from tax
+           'Tx Id',                // t.id — stable identifier
         ]
-        
-        transactionRows = transactions.map((t) => { 
+
+        transactionRows = transactions.map((t) => {
            const row = [
                t.date,
                t.from ? t.from.amount : '',
@@ -112,16 +138,27 @@
                t.type,
                t.description,
                t.txhash,
-               // EXTRA_FIELDS: Add extra fields as necessary (ensure you also update "headings" above)
+               // EXTRA_FIELDS: order matches EXTRA_HEADERS above. Paths confirmed from API schema.
+               num(t.gain),
+               t.from ? num(t.from.cost_basis) : '',
+               t.to ? num(t.to.cost_basis) : '',
+               t.missing_cost_basis ?? '',
+               t.disposal_missing_acq_value_at ?? '',
+               t.cost_basis_method ?? '',
+               num(t.fee_value),
+               t.net_value_source ?? '',
+               (t.from && t.from.wallet ? t.from.wallet.name : (t.to && t.to.wallet ? t.to.wallet.name : '')),
+               t.ignored ?? '',
+               t.id ?? '',
            ]
-           return row.join(',');  
+           return row.map(csvCell).join(',');
         });
-   
+
         const csv = [
-            headings.join(','), 
+            headings.join(','),
             ...transactionRows
         ].join('\n');
-         
+
         const hiddenElement = document.createElement('a');
         hiddenElement.href = 'data:text/csv;charset=utf-8,' + encodeURI(csv);
         hiddenElement.target = '_blank';
@@ -134,6 +171,14 @@
         const baseCurrency = session.portfolios[0].base_currency.symbol;
         const transactions = await getAllTransactions()
         console.log('Your Koinly Transactions\n', transactions)
+
+        // FIELD DISCOVERY HELPER:
+        // Logs every field name on a sample sell transaction so you can confirm
+        // the exact gain/cost-basis property names for your account.
+        const sample = transactions.find(t => t.type === 'sell') || transactions[0];
+        console.log('Sample transaction field names:', Object.keys(sample));
+        console.log('Full sample transaction (copy this):', JSON.stringify(sample, null, 2));
+
         toCSVFile(baseCurrency, transactions)
     }
 
